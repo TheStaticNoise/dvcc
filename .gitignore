@@ -1,0 +1,4 @@
+*.out
+*.test.c
+*.test
+*.vgcore
