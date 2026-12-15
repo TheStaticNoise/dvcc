@@ -1,5 +1,9 @@
+// DVCC lexer uses xxhash (specifically 64 bits) for its hashing!
+// that's a lexer lib, so
+
 #ifndef DVCC_LEXERGENERIC_H
 #define DVCC_LEXERGENERIC_H
+#include <cstddef>
 #include <unistd.h>
 #ifdef __cplusplus
 extern "C" {
@@ -12,6 +16,7 @@ extern "C" {
 
 #define LEX_BUCKETCTN 8
 #define LEX_BUCKETSIZE 64
+
 // fucking nvim's auto ident gg=G
   typedef struct lex_managedptr {
     void* ptr;
@@ -24,18 +29,32 @@ extern "C" {
   } lex_entry;
   typedef struct lex_bucket {
     lex_entry* list;
-    int64_t size;
-    int64_t cap;
+    size_t size;
+    size_t cap;
   } lex_bucket;
   typedef struct lex_managed {
     lex_bucket** buckets;
-    int64_t ctn;
-    int64_t errcode;
+    size_t ctn;
+    int8_t errcode;
   } lex_managed;
   typedef struct lex_compiled {
     lex_entry* list;
-    int64_t size;
+    char* pool;
+    size_t list_size;
+    size_t pool_size;
+    int8_t errcode;
   } lex_compiled;
+  typedef struct lex_bucket_entry {
+    lex_entry entry;
+    bool alive;
+  } lex_bucket_entry;
+  typedef struct lex_hashmap {
+    lex_bucket_entry* bucket;
+    char* pool;
+    size_t pool_size;
+    size_t bucket_size;
+    int8_t errcode;
+  } lex_hashmap;
   lex_managed lex_createmanaged() {
     lex_managed mng = {.buckets = NULL, .ctn = LEX_BUCKETCTN, .errcode = 0};
     void* tmp = calloc(1, sizeof(void*) * LEX_BUCKETCTN);
@@ -91,12 +110,55 @@ extern "C" {
     return 0;
   }
   lex_compiled lex_compile_vocab(lex_managed* instance) {
-    size_t total = 0;
+    lex_compiled compiled = {0};
+    size_t total_entries = 0, total_arena = 0;
     for (int i = 0; i < instance->ctn; i++) {
-      total += instance->buckets[i]->size;
+      total_entries += instance->buckets[i]->size;
+      for (int r = 0; r < instance->buckets[i]->size; r++) {
+        total_arena += instance->buckets[i]->list[r].original.size;
+      }
     }
-
+    compiled.list_size = total_entries;
+    compiled.pool_size = total_arena * sizeof(char);
+    compiled.list = calloc(1, compiled.list_size  * sizeof(lex_entry));
+    compiled.pool = calloc(1, compiled.pool_size);
+    if (!compiled.list || !compiled.pool) {
+      free(compiled.list);
+      free(compiled.pool);
+      compiled.errcode = 1;
+      return compiled;
+    } 
+    // now we just copy data
+    int64_t indx_en = 0, off_pool = 0;
+    for (int i = 0; i < instance->ctn; i++) {
+      for (int r = 0; r < instance->buckets[i]->size; r++) {
+        lex_entry* en = &instance->buckets[i]->list[r];
+        lex_entry* des = &compiled.list[indx_en++];
+        memcpy(compiled.pool + off_pool, en->original.ptr, en->original.size); // its null terminated by itself cuz the original size includes it
+        des->original.ptr = compiled.pool + off_pool;
+        des->original.size = en->original.size;
+        des->hash = XXH3_64bits(des->original.ptr, des->original.size);
+        des->val = en->val;
+        off_pool += en->original.size;
+      }
+    }
+    compiled.errcode = 0;
+    return compiled;
   }
+  void lex_free_compiled(lex_compiled* comp) {
+    free(comp->pool); // free's of NULL are safe
+    comp->pool = NULL;
+    free(comp->list);
+    comp->list = NULL;
+
+    // invalidate
+    comp->errcode = -1; // dead
+    comp->pool_size = 0;
+    comp->list_size = 0;
+  }
+  
+  lex_hashmap lex_create_hashmap()
+
 
 #ifdef __cplusplus
 }
