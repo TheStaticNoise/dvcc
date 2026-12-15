@@ -157,7 +157,7 @@ extern "C" {
     comp->list_size = 0;
   }
   
-  lex_hashmap lex_create_hashmap()
+  lex_hashmap lex_create_hashmap(lex_compiled data);
 
 
 #ifdef __cplusplus
