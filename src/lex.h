@@ -216,6 +216,16 @@ extern "C" {
       mng->ctn = 0;
       mng->errcode = -1;
   }
+  void lex_free_hashmap(lex_hashmap* hm) {
+    if (!hm) return;
+    free(hm->pool);
+    hm->pool = NULL;
+    hm->pool_size = 0;
+    free(hm->bucket);
+    hm->bucket= NULL;
+    hm->bucket_size = 0;
+    hm->errcode = -1;
+  }
 
 
 
