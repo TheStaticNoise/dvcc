@@ -203,8 +203,18 @@ extern "C" {
     return hm;
   }
   void lex_free_managed(lex_managed* mng) {
-    for (size_t i = 0; i < mng->ctn; i++)
+    if (!mng) return;
+    if (!mng->buckets) goto cleanup;
+    for (size_t i = 0; i < mng->ctn; i++) {
+      if (!mng->buckets[i]) continue;
+      free(mng->buckets[i]->list);
+      free(mng->buckets[i]);
+    }
     free(mng->buckets);
+    cleanup:
+      mng->buckets = NULL;
+      mng->ctn = 0;
+      mng->errcode = -1;
   }
 
 
