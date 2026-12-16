@@ -25,8 +25,9 @@ int main(int argc, char** argv, char** envp) {
   }
   lex_compiled lexcomp = lex_compile_vocab(&lexdata);
   lex_hashmap lexhashmap = lex_create_hashmap(&lexcomp, 512);
+  lex_free_hashmap(&lexhashmap);
   lex_free_compiled(&lexcomp);
-  
+  lex_free_managed(&lexdata);
 
   free(all);
   return 0;
