@@ -3,21 +3,22 @@
 
 #ifndef DVCC_LEXERGENERIC_H
 #define DVCC_LEXERGENERIC_H
-#include <cstddef>
-#include <unistd.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
+#include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
-#include <xxhash.h>
 #include <string.h>
+#include <unistd.h>
+#include <xxhash.h>
 
 #define LEX_BUCKETCTN 8
 #define LEX_BUCKETSIZE 64
 
-// fucking nvim's auto ident gg=G
+  // fucking nvim's auto ident gg=G
   typedef struct lex_managedptr {
     void* ptr;
     size_t size;
@@ -46,7 +47,7 @@ extern "C" {
   } lex_compiled;
   typedef struct lex_bucket_entry {
     lex_entry entry;
-    bool alive;
+    int8_t alive;
   } lex_bucket_entry;
   typedef struct lex_hashmap {
     lex_bucket_entry* bucket;
@@ -55,6 +56,15 @@ extern "C" {
     size_t bucket_size;
     int8_t errcode;
   } lex_hashmap;
+  typedef enum lex_token_type {lex_vocabtoken, lex_identifier, lex_data_index} lex_token_type;
+  typedef struct lex_token {
+    lex_token_type tok;
+    uint64_t val;
+  } lex_token;
+  typedef struct lex_out {
+    lex_token* tok;
+    size_t arrsize;
+  } lex_out;
   lex_managed lex_createmanaged() {
     lex_managed mng = {.buckets = NULL, .ctn = LEX_BUCKETCTN, .errcode = 0};
     void* tmp = calloc(1, sizeof(void*) * LEX_BUCKETCTN);
@@ -63,23 +73,24 @@ extern "C" {
       return mng;
     }
     mng.buckets = tmp; // stupid clangd complaining
-    for (int i = 0; i < LEX_BUCKETCTN; i++) {
+    for (size_t i = 0; i < LEX_BUCKETCTN; i++) {
       mng.buckets[i] = calloc(1, sizeof(lex_bucket));
       lex_bucket* buck = mng.buckets[i];
       if (!buck) {
-        for (int r = 0; r < i; r++) {
+        for (size_t r = 0; r < i; r++) {
           free(mng.buckets[r]->list);
           free(mng.buckets[r]);
         }
         free(mng.buckets);    
         mng.errcode = 1;
+        mng.buckets = NULL;
         return mng;
       }
       buck->cap = LEX_BUCKETSIZE;
       buck->size = 0;
       buck->list = calloc(buck->cap, sizeof(*buck->list));
       if (!buck->list) {
-        for (int r = 0; r < i; r++) {
+        for (size_t r = 0; r < i; r++) {
           free(mng.buckets[r]->list);
           free(mng.buckets[r]);
         }
@@ -93,7 +104,7 @@ extern "C" {
   }
   int lex_register_entry(lex_managed* instance, const char* entry, int64_t val) {
     if (!instance || !entry) return -1;
-    int i = 0;
+    size_t i = 0;
     for (; i < instance->ctn; i++) {
       if (instance->buckets[i]->size != instance->buckets[i]->cap) break; // free
     }
@@ -112,9 +123,9 @@ extern "C" {
   lex_compiled lex_compile_vocab(lex_managed* instance) {
     lex_compiled compiled = {0};
     size_t total_entries = 0, total_arena = 0;
-    for (int i = 0; i < instance->ctn; i++) {
+    for (size_t i = 0; i < instance->ctn; i++) {
       total_entries += instance->buckets[i]->size;
-      for (int r = 0; r < instance->buckets[i]->size; r++) {
+      for (size_t r = 0; r < instance->buckets[i]->size; r++) {
         total_arena += instance->buckets[i]->list[r].original.size;
       }
     }
@@ -130,8 +141,8 @@ extern "C" {
     } 
     // now we just copy data
     int64_t indx_en = 0, off_pool = 0;
-    for (int i = 0; i < instance->ctn; i++) {
-      for (int r = 0; r < instance->buckets[i]->size; r++) {
+    for (size_t i = 0; i < instance->ctn; i++) {
+      for (size_t r = 0; r < instance->buckets[i]->size; r++) {
         lex_entry* en = &instance->buckets[i]->list[r];
         lex_entry* des = &compiled.list[indx_en++];
         memcpy(compiled.pool + off_pool, en->original.ptr, en->original.size); // its null terminated by itself cuz the original size includes it
@@ -156,8 +167,47 @@ extern "C" {
     comp->pool_size = 0;
     comp->list_size = 0;
   }
-  
-  lex_hashmap lex_create_hashmap(lex_compiled data);
+
+  lex_hashmap lex_create_hashmap(const lex_compiled* data, size_t bucket_size) {
+    lex_hashmap hm = {0};
+    if (!data) {hm.errcode = 1; return hm;}
+    if (bucket_size < data->list_size) {hm.errcode = 1; return hm;}
+    hm.pool = calloc(1, data->pool_size);
+    hm.bucket = calloc(1, bucket_size * sizeof(lex_bucket_entry));
+    if (!hm.pool || !hm.bucket) {
+      free(hm.pool);
+      free(hm.bucket);
+      hm.pool = NULL;
+      hm.bucket = NULL;
+      hm.errcode = 2;
+      return hm;
+    }
+    hm.pool_size = data->pool_size;
+    hm.bucket_size = bucket_size;
+    memcpy(hm.pool, data->pool, hm.pool_size);
+    for (size_t i = 0; i < data->list_size; i++) {
+      size_t indx = data->list[i].hash % bucket_size;
+      lex_bucket_entry* en = &hm.bucket[indx];
+      if (en->alive) {
+        hm.errcode = 3; // hashcol
+        free(hm.pool);
+        free(hm.bucket);
+        hm.pool = NULL;
+        hm.bucket = NULL;
+        return hm;
+      }
+      memcpy(&en->entry, &data->list[i], sizeof(lex_entry));
+      en->entry.original.ptr = hm.pool + ((char*) data->list[i].original.ptr - data->pool);
+      en->alive = 1;
+    }
+    return hm;
+  }
+  void lex_free_managed(lex_managed* mng) {
+    for (size_t i = 0; i < mng->ctn; i++)
+    free(mng->buckets);
+  }
+
+
 
 
 #ifdef __cplusplus
