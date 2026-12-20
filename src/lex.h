@@ -34,6 +34,8 @@ extern "C" {
 #define LEX_VECINITSZ 32
 #endif
 
+#define LEX_BAD_ENTRY (uint64_t) -1
+
   // fucking nvim's auto ident gg=G
   typedef struct lex_managedptr {
     void* ptr;
@@ -106,10 +108,13 @@ extern "C" {
     memcpy((unsigned char*) vec->data + (vec->size++ * vec->elsize), data, vec->elsize);
     return 0;
   }
-  typedef enum lex_token_type {lex_vocabtoken, lex_identifier, lex_data_index} lex_token_type;
+  typedef enum lex_token_type {lex_none, lex_vocabtoken, lex_identifier, lex_data_index} lex_token_type;
+  
   typedef struct lex_token {
     lex_token_type tok;
     uint64_t val;
+    size_t start;
+    size_t end;
   } lex_token;
   lex_managed lex_createmanaged() {
     lex_managed mng = {.buckets = NULL, .ctn = LEX_BUCKETCTN, .errcode = 0};
@@ -272,12 +277,32 @@ cleanup:
     hm->bucket_size = 0;
     hm->errcode = -1;
   }
+  uint64_t lookup(lex_hashmap* hm, const char* rd, size_t n) {
+    if (!hm || !rd || !n || !hm->bucket || hm->errcode || !hm->bucket_size) return LEX_BAD_ENTRY;
+    size_t index = XXH3_64bits(rd, n) % hm->bucket_size;
+    if (!hm->bucket[index].entry.original.ptr || 
+        n != hm->bucket[index].entry.original.size || !hm->bucket[index].alive) return LEX_BAD_ENTRY;
+    if (!memcmp(hm->bucket[index].entry.original.ptr, rd, n)) return hm->bucket[index].entry.val;
+    return LEX_BAD_ENTRY;
+  } 
   lex_vectorManaged lex(const char* source, lex_hashmap* hm, size_t n, size_t* err) {
     if (n == 0) {
       n = strlen(source);
     }
     char types[256];
-    typedef enum chartype {special, identifier, numeric, space, dquote, quote, dot, ignore, newline} chartype;
+    typedef enum chartype {none, special, identifier, numeric, space, dquote, quote, dot, ignore, newline} chartype;
+    uint16_t mutation_headers[10] = {
+      0, // none
+      1 << special, // special
+      1 << identifier | 1 << numeric, // identifier
+      1 << numeric | 1 << identifier | 1 << dot, // numeric
+      0, // space
+      0, // dquote
+      0, // quote
+      1 << numeric, // dot
+      0, // ignore
+      0 // newline
+    };
     for (int i = 0; i < 256; i++) {
       switch (i) {
         case 'a' ... 'z':
@@ -317,9 +342,63 @@ cleanup:
       }
     }    
     lex_vectorManaged tokens = lex_new_vecmanaged(sizeof(lex_token));
+    typedef enum tok {tok_none, tok_special, tok_identifier, tok_numeric} tok;
+    tok token = tok_none;
+    chartype a = none, b = none;
+    char qtype = 0;
+    size_t collector = 0;
     for (size_t i = 0; i < n; i++) {
       // loopstart
-
+      b = types[source[i]];
+      if (a == none && b != none) {
+        switch (b) {
+          case identifier: 
+            token = tok_identifier;
+            collector = i;
+            a = b;
+            break;
+          case numeric:
+            token = tok_numeric;
+            collector = i;
+            a = b;
+            break;
+          case space:
+            continue;
+          case quote:
+          case dquote:
+            qtype = source[i];
+            collector = i;
+            a = b;
+            continue;
+          case ignore:
+            continue;
+          case newline:
+            continue;
+          case dot:
+            token = tok_numeric;
+            collector = i;
+            a = b;
+            break;
+          case special:
+            token = tok_identifier;
+            collector = i;
+            a = b;
+            break;
+          case none:
+            continue;
+        }
+      }
+      if (!(mutation_headers[a] & (1 << b))) {
+        // can't transform
+        // drop path
+        uint64_t tokenv = lookup(hm, source+collector, i - collector);
+        if (tokenv == LEX_BAD_ENTRY) {
+          // bad entry, either ignore or crash out;
+          // currently: [crash]
+          *err = 1;
+          return tokens;
+        }
+      }
     }
   }
 
