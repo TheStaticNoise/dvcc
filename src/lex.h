@@ -8,6 +8,13 @@
 extern "C" {
 #endif
 
+#ifndef LEX_VECINITSZ
+  #define LEX_VECINITSZ 16
+#endif
+#if (LEX_VECINITSZ <= 0)
+  #error "lexvecsize <= 0"
+#endif
+
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -15,8 +22,17 @@ extern "C" {
 #include <unistd.h>
 #include <xxhash.h>
 
+#ifndef LEX_BUCKETCTN 
 #define LEX_BUCKETCTN 8
+#endif
+
+#ifndef LEX_BUCKETSIZE
 #define LEX_BUCKETSIZE 64
+#endif
+
+#ifndef LEX_VECINITSZ
+#define LEX_VECINITSZ 32
+#endif
 
   // fucking nvim's auto ident gg=G
   typedef struct lex_managedptr {
@@ -56,15 +72,45 @@ extern "C" {
     size_t bucket_size;
     int8_t errcode;
   } lex_hashmap;
+  typedef struct lex_vectorManaged {
+    void* data;
+    size_t elsize;
+    size_t array_size;
+    size_t size;
+    int8_t errcode;
+  } lex_vectorManaged;
+  inline lex_vectorManaged lex_new_vecmanaged(size_t element_size) {
+    lex_vectorManaged mng;
+    mng.elsize = element_size;
+    mng.array_size = LEX_VECINITSZ;
+    mng.data = calloc(mng.array_size, mng.elsize);
+    mng.size = 0;
+    mng.errcode = 0;
+    if (!mng.data) mng.errcode = -1;
+    return mng;
+  }
+  inline int lex_vecpushback(lex_vectorManaged* vec, void* data) {
+    // recommended for new elements, reallocs if doesn't fit
+    if (!data || !vec) return -1;
+    if (vec->size >= vec->array_size) {
+      // needs realloc
+      size_t newsz = (vec->array_size * 2) + 10; // fixed coefficient
+      void* temp = realloc(vec->data, vec->elsize * newsz);
+      if (!temp) {
+        return -2;
+      }
+      vec->data = temp;
+      vec->array_size = newsz;
+    }
+    // push back
+    memcpy((unsigned char*) vec->data + (vec->size++ * vec->elsize), data, vec->elsize);
+    return 0;
+  }
   typedef enum lex_token_type {lex_vocabtoken, lex_identifier, lex_data_index} lex_token_type;
   typedef struct lex_token {
     lex_token_type tok;
     uint64_t val;
   } lex_token;
-  typedef struct lex_out {
-    lex_token* tok;
-    size_t arrsize;
-  } lex_out;
   lex_managed lex_createmanaged() {
     lex_managed mng = {.buckets = NULL, .ctn = LEX_BUCKETCTN, .errcode = 0};
     void* tmp = calloc(1, sizeof(void*) * LEX_BUCKETCTN);
@@ -211,10 +257,10 @@ extern "C" {
       free(mng->buckets[i]);
     }
     free(mng->buckets);
-    cleanup:
-      mng->buckets = NULL;
-      mng->ctn = 0;
-      mng->errcode = -1;
+cleanup:
+    mng->buckets = NULL;
+    mng->ctn = 0;
+    mng->errcode = -1;
   }
   void lex_free_hashmap(lex_hashmap* hm) {
     if (!hm) return;
@@ -226,7 +272,56 @@ extern "C" {
     hm->bucket_size = 0;
     hm->errcode = -1;
   }
+  lex_vectorManaged lex(const char* source, lex_hashmap* hm, size_t n, size_t* err) {
+    if (n == 0) {
+      n = strlen(source);
+    }
+    char types[256];
+    typedef enum chartype {special, identifier, numeric, space, dquote, quote, dot, ignore, newline} chartype;
+    for (int i = 0; i < 256; i++) {
+      switch (i) {
+        case 'a' ... 'z':
+        case 'A' ... 'Z':
+        case '#':
+        case '@':
+        case '$':
+        case '_':
+        case 0x80 ... 0xFF:
+          types[i] = identifier;
+          break;
+        case '0' ... '9':
+          types[i] = numeric;
+          break;
+        case '\'':
+          types[i] = quote;
+          break;
+        case '"':
+          types[i] = dquote;
+          break;
+        case '.':
+          types[i] = dot;
+          break;
+        case '\t':
+        case '\r':
+          types[i] = ignore;
+          break;
+        case '\n':
+          types[i] = newline;
+          break;
+        case ' ':
+          types[i] = space;
+          break;
+        default:
+          types[i] = special;
+          break;
+      }
+    }    
+    lex_vectorManaged tokens = lex_new_vecmanaged(sizeof(lex_token));
+    for (size_t i = 0; i < n; i++) {
+      // loopstart
 
+    }
+  }
 
 
 
