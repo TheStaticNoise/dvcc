@@ -1,0 +1,18 @@
+def type i64 {bitwidth = 64; repr = integer; signed = true;}
+def type i32: i64 {bitwidth = 32;}
+
+bind=main_wrapper;
+bind=glibc;
+bind=libc_binds;
+use="libc/stdio";
+def func main() -> none @entry; 
+def func add(i64 a, i64 b) -> i64 @inline;
+
+implement main {
+  i64 a = add(1, 2);
+  printf("%ld", a);
+}
+implement add {
+  return a + b;
+}
+
